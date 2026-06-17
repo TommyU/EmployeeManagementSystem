@@ -1,0 +1,13 @@
+env: debug
+server:
+  addr: ":8080"
+database:
+  path: "./data/ems.db"
+redis:
+  addr: "127.0.0.1:6379"
+  db: 0
+crypto:
+  aes_key: "0123456789abcdef0123456789abcdef"
+session:
+  cookie_name: "ems_session"
+  ttl_seconds: 86400
