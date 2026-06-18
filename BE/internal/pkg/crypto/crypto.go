@@ -88,6 +88,15 @@ func MaskIDCard(idCard string) string {
 	return idCard[:6] + strings.Repeat("*", mid) + idCard[len(idCard)-4:]
 }
 
+// MaskBankCard 保留前 6 位与后 4 位，中间以 * 脱敏（如 622202****0000）。
+func MaskBankCard(card string) string {
+	if len(card) <= 10 {
+		return strings.Repeat("*", len(card))
+	}
+	mid := len(card) - 10
+	return card[:6] + strings.Repeat("*", mid) + card[len(card)-4:]
+}
+
 func (s *Service) EncryptFloat(v float64) (string, error) {
 	return s.Encrypt(formatFloat(v))
 }

@@ -47,6 +47,14 @@ func (c *EmployeeController) ContractWarningList() ([]manager.ContractWarningIte
 	return c.emp.ContractWarningList()
 }
 
+func (c *EmployeeController) Get(employeeID uint) (*manager.EmployeeDetail, error) {
+	return c.emp.Get(employeeID)
+}
+
+func (c *EmployeeController) MyProfile(userID uint) (*manager.MyProfileData, error) {
+	return c.emp.MyProfile(userID)
+}
+
 type LeaveController struct {
 	leave *manager.LeaveManager
 }
@@ -69,6 +77,18 @@ func (c *LeaveController) GetBalance(employeeID uint) ([]manager.BalanceItem, er
 
 func (c *LeaveController) AdjustBalance(employeeID uint, leaveType string, days float64) error {
 	return c.leave.AdjustBalance(employeeID, leaveType, days)
+}
+
+func (c *LeaveController) MyRecords(employeeID uint, status string) ([]manager.MyLeaveRecord, error) {
+	return c.leave.MyRecords(employeeID, status)
+}
+
+func (c *LeaveController) PendingList() ([]manager.PendingLeaveItem, error) {
+	return c.leave.PendingList()
+}
+
+func (c *LeaveController) List(in manager.ListLeaveInput) (int64, []manager.LeaveLedgerItem, error) {
+	return c.leave.List(in)
 }
 
 type PayrollController struct {
@@ -103,6 +123,10 @@ func (c *PayrollController) ListSheets(yearMonth string, employeeID uint, page, 
 	return c.payroll.ListSheets(yearMonth, employeeID, page, pageSize)
 }
 
+func (c *PayrollController) SheetDetail(employeeID uint, yearMonth string) (*manager.SheetDetailData, error) {
+	return c.payroll.SheetDetail(employeeID, yearMonth)
+}
+
 type AssetController struct {
 	asset *manager.AssetManager
 }
@@ -121,6 +145,14 @@ func (c *AssetController) Assign(in manager.AssignAssetInput) error {
 
 func (c *AssetController) ReturnConfirm(assetNo string) error {
 	return c.asset.ReturnConfirm(assetNo)
+}
+
+func (c *AssetController) List(in manager.ListAssetInput) (int64, []manager.AssetListItem, error) {
+	return c.asset.List(in)
+}
+
+func (c *AssetController) MyList(userID uint) ([]manager.MyAssetItem, error) {
+	return c.asset.MyList(userID)
 }
 
 func HandleBizErr(err error) *bizerr.BizError {

@@ -148,15 +148,185 @@ func (m *LeaveManager) AdjustBalance(employeeID uint, leaveType string, balanceD
 	return m.db.Save(&bal).Error
 }
 
-func (m *LeaveManager) ApprovedLeaveDaysInMonth(employeeID uint, yearMonth string) (float64, error) {
+// MyLeaveRecord 是员工自身的请假申请记录。
+type MyLeaveRecord struct {
+	LeaveRecordID  uint    `json:"leave_record_id"`
+	LeaveType      string  `json:"leave_type"`
+	StartTimestamp int64   `json:"start_timestamp"`
+	EndTimestamp   int64   `json:"end_timestamp"`
+	DurationDays   float64 `json:"duration_days"`
+	Reason         string  `json:"reason"`
+	Status         string  `json:"status"`
+	CreatedAt      int64   `json:"created_at"`
+}
+
+// MyRecords 返回当前员工的请假申请记录，status 为空时返回全部，按 created_at 倒序。
+func (m *LeaveManager) MyRecords(employeeID uint, status string) ([]MyLeaveRecord, error) {
+	q := m.db.Where("employee_id = ?", employeeID)
+	if status != "" {
+		q = q.Where("status = ?", status)
+	}
+	var rows []model.LeaveRecord
+	if err := q.Order("created_at DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]MyLeaveRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, MyLeaveRecord{
+			LeaveRecordID: r.ID, LeaveType: r.LeaveType,
+			StartTimestamp: r.StartTimestamp, EndTimestamp: r.EndTimestamp,
+			DurationDays: r.DurationDays, Reason: r.Reason,
+			Status: r.Status, CreatedAt: r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// PendingLeaveItem 是 admin 审批 Inbox 的待审批记录，带员工姓名/部门。
+type PendingLeaveItem struct {
+	LeaveRecordID  uint    `json:"leave_record_id"`
+	EmployeeID     uint    `json:"employee_id"`
+	RealName       string  `json:"real_name"`
+	Department     string  `json:"department"`
+	LeaveType      string  `json:"leave_type"`
+	StartTimestamp int64   `json:"start_timestamp"`
+	EndTimestamp   int64   `json:"end_timestamp"`
+	DurationDays   float64 `json:"duration_days"`
+	Reason         string  `json:"reason"`
+	Status         string  `json:"status"`
+	CreatedAt      int64   `json:"created_at"`
+}
+
+// PendingList 返回所有 status=pending 的请假记录，按 created_at 倒序。
+func (m *LeaveManager) PendingList() ([]PendingLeaveItem, error) {
+	var rows []model.LeaveRecord
+	if err := m.db.Where("status = ?", model.LeavePending).
+		Order("created_at DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return []PendingLeaveItem{}, nil
+	}
+	empIDs := make([]uint, 0, len(rows))
+	for _, r := range rows {
+		empIDs = append(empIDs, r.EmployeeID)
+	}
+	var emps []model.Employee
+	if err := m.db.Where("id IN ?", empIDs).Find(&emps).Error; err != nil {
+		return nil, err
+	}
+	empMap := make(map[uint]model.Employee, len(emps))
+	for _, e := range emps {
+		empMap[e.ID] = e
+	}
+	out := make([]PendingLeaveItem, 0, len(rows))
+	for _, r := range rows {
+		emp := empMap[r.EmployeeID]
+		out = append(out, PendingLeaveItem{
+			LeaveRecordID: r.ID, EmployeeID: r.EmployeeID,
+			RealName: emp.RealName, Department: emp.Department,
+			LeaveType: r.LeaveType, StartTimestamp: r.StartTimestamp,
+			EndTimestamp: r.EndTimestamp, DurationDays: r.DurationDays,
+			Reason: r.Reason, Status: r.Status, CreatedAt: r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// ListLeaveInput 是全员请假台账的筛选条件，所有字段可选。
+type ListLeaveInput struct {
+	EmployeeID uint   `json:"employee_id"`
+	Status     string `json:"status"`
+	LeaveType  string `json:"leave_type"`
+	Page       int    `json:"page"`
+	PageSize   int    `json:"page_size"`
+}
+
+// LeaveLedgerItem 是全员请假台账的单条记录，带员工姓名与审批人。
+type LeaveLedgerItem struct {
+	LeaveRecordID  uint    `json:"leave_record_id"`
+	EmployeeID     uint    `json:"employee_id"`
+	RealName       string  `json:"real_name"`
+	LeaveType      string  `json:"leave_type"`
+	StartTimestamp int64   `json:"start_timestamp"`
+	EndTimestamp   int64   `json:"end_timestamp"`
+	DurationDays   float64 `json:"duration_days"`
+	Reason         string  `json:"reason"`
+	Status         string  `json:"status"`
+	ApproverID     *uint   `json:"approver_id"`
+	CreatedAt      int64   `json:"created_at"`
+}
+
+// List 返回全员请假台账（含已审批），支持 employee_id/status/leave_type 筛选与分页。
+func (m *LeaveManager) List(in ListLeaveInput) (int64, []LeaveLedgerItem, error) {
+	page, size := in.Page, in.PageSize
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 {
+		size = 20
+	}
+	q := m.db.Model(&model.LeaveRecord{})
+	if in.EmployeeID > 0 {
+		q = q.Where("employee_id = ?", in.EmployeeID)
+	}
+	if in.Status != "" {
+		q = q.Where("status = ?", in.Status)
+	}
+	if in.LeaveType != "" {
+		q = q.Where("leave_type = ?", in.LeaveType)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return 0, nil, err
+	}
+	var rows []model.LeaveRecord
+	if err := q.Order("created_at DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
+		return 0, nil, err
+	}
+	if len(rows) == 0 {
+		return total, []LeaveLedgerItem{}, nil
+	}
+	empIDs := make([]uint, 0, len(rows))
+	for _, r := range rows {
+		empIDs = append(empIDs, r.EmployeeID)
+	}
+	var emps []model.Employee
+	if err := m.db.Where("id IN ?", empIDs).Find(&emps).Error; err != nil {
+		return 0, nil, err
+	}
+	empMap := make(map[uint]string, len(emps))
+	for _, e := range emps {
+		empMap[e.ID] = e.RealName
+	}
+	list := make([]LeaveLedgerItem, 0, len(rows))
+	for _, r := range rows {
+		list = append(list, LeaveLedgerItem{
+			LeaveRecordID: r.ID, EmployeeID: r.EmployeeID,
+			RealName: empMap[r.EmployeeID], LeaveType: r.LeaveType,
+			StartTimestamp: r.StartTimestamp, EndTimestamp: r.EndTimestamp,
+			DurationDays: r.DurationDays, Reason: r.Reason,
+			Status: r.Status, ApproverID: r.ApproverID, CreatedAt: r.CreatedAt,
+		})
+	}
+	return total, list, nil
+}
+
+// deductibleLeaveTypes 是需从当月工资中扣减的假期类型。
+// 年假(annual)、调休(compensatory)为带薪假，不扣减；仅病假(sick)扣减。
+var deductibleLeaveTypes = []string{model.LeaveSick}
+
+// ApprovedDeductibleLeaveDaysInMonth 返回员工在指定月份已批准的、需扣薪的请假天数
+// （仅病假）。年假与调休为带薪假，不计入扣薪。
+func (m *LeaveManager) ApprovedDeductibleLeaveDaysInMonth(employeeID uint, yearMonth string) (float64, error) {
 	start, end, err := monthRange(yearMonth)
 	if err != nil {
 		return 0, err
 	}
 	var total float64
 	err = m.db.Model(&model.LeaveRecord{}).
-		Where("employee_id = ? AND status = ? AND start_timestamp >= ? AND start_timestamp < ?",
-			employeeID, model.LeaveApproved, start, end).
+		Where("employee_id = ? AND status = ? AND leave_type IN ? AND start_timestamp >= ? AND start_timestamp < ?",
+			employeeID, model.LeaveApproved, deductibleLeaveTypes, start, end).
 		Select("COALESCE(SUM(duration_days), 0)").Scan(&total).Error
 	return total, err
 }

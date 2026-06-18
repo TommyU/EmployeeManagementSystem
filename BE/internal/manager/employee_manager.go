@@ -20,18 +20,18 @@ func NewEmployeeManager(db *gorm.DB, cryptoSvc *crypto.Service) *EmployeeManager
 }
 
 type CreateEmployeeInput struct {
-	Username              string
-	Password              string
-	RealName              string
-	Mobile                string
-	IDCard                string
-	BankCard              string
-	Role                  string
-	Department            string
-	Position              string
-	OnboardingTimestamp   int64
-	ProbationEndTimestamp *int64
-	ContractEndTimestamp  int64
+	Username              string  `json:"username"`
+	Password              string  `json:"password"`
+	RealName              string  `json:"real_name"`
+	Mobile                string  `json:"mobile"`
+	IDCard                string  `json:"id_card"`
+	BankCard              string  `json:"bank_card"`
+	Role                  string  `json:"role"`
+	Department            string  `json:"department"`
+	Position              string  `json:"position"`
+	OnboardingTimestamp   int64   `json:"onboarding_timestamp"`
+	ProbationEndTimestamp *int64  `json:"probation_end_timestamp"`
+	ContractEndTimestamp  int64   `json:"contract_end_timestamp"`
 }
 
 type EmployeeListItem struct {
@@ -46,9 +46,9 @@ type EmployeeListItem struct {
 }
 
 type ListEmployeesInput struct {
-	Status   string
-	Page     int
-	PageSize int
+	Status   string `json:"status"`
+	Page     int    `json:"page"`
+	PageSize int    `json:"page_size"`
 }
 
 func (m *EmployeeManager) Create(in CreateEmployeeInput) (uint, error) {
@@ -147,6 +147,102 @@ func (m *EmployeeManager) GetSensitiveInfo(operatorID, employeeID uint, detail s
 	}
 	_ = m.db.Create(&log).Error
 	return &SensitiveInfo{IDCardClear: idPlain, BankCardClear: bankPlain}, nil
+}
+
+// EmployeeDetail 是 admin 视角的单员工完整信息，敏感字段仍脱敏。
+type EmployeeDetail struct {
+	EmployeeID            uint   `json:"employee_id"`
+	Username              string `json:"username"`
+	RealName              string `json:"real_name"`
+	Department            string `json:"department"`
+	Position              string `json:"position"`
+	Mobile                string `json:"mobile"`
+	Role                  string `json:"role"`
+	Status                string `json:"status"`
+	IDCardMasked          string `json:"id_card_masked"`
+	BankCardMasked        string `json:"bank_card_masked"`
+	OnboardingTimestamp   int64  `json:"onboarding_timestamp"`
+	ProbationEndTimestamp *int64 `json:"probation_end_timestamp"`
+	ContractEndTimestamp  int64  `json:"contract_end_timestamp"`
+	CreatedAt             int64  `json:"created_at"`
+}
+
+// MyProfileData 是员工自身视角的脱敏花名册子集。
+type MyProfileData struct {
+	EmployeeID            uint   `json:"employee_id"`
+	RealName              string `json:"real_name"`
+	Department            string `json:"department"`
+	Position              string `json:"position"`
+	Mobile                string `json:"mobile"`
+	Role                  string `json:"role"`
+	Status                string `json:"status"`
+	IDCardMasked          string `json:"id_card_masked"`
+	OnboardingTimestamp   int64  `json:"onboarding_timestamp"`
+	ProbationEndTimestamp *int64 `json:"probation_end_timestamp"`
+	ContractEndTimestamp  int64  `json:"contract_end_timestamp"`
+}
+
+func (m *EmployeeManager) loadEmployee(employeeID uint) (*model.Employee, error) {
+	var emp model.Employee
+	if err := m.db.First(&emp, employeeID).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, bizerr.InvalidParam("员工不存在")
+		}
+		return nil, err
+	}
+	return &emp, nil
+}
+
+func (m *EmployeeManager) maskIDCard(emp *model.Employee) string {
+	plain, err := m.crypto.Decrypt(emp.IDCardEncrypted)
+	if err != nil {
+		return ""
+	}
+	return crypto.MaskIDCard(plain)
+}
+
+func (m *EmployeeManager) maskBankCard(emp *model.Employee) string {
+	if emp.BankCardEncrypted == "" {
+		return ""
+	}
+	plain, err := m.crypto.Decrypt(emp.BankCardEncrypted)
+	if err != nil {
+		return ""
+	}
+	return crypto.MaskBankCard(plain)
+}
+
+// Get 返回单员工完整字段（admin 用），敏感字段脱敏，明文走 GetSensitiveInfo。
+func (m *EmployeeManager) Get(employeeID uint) (*EmployeeDetail, error) {
+	emp, err := m.loadEmployee(employeeID)
+	if err != nil {
+		return nil, err
+	}
+	return &EmployeeDetail{
+		EmployeeID: emp.ID, Username: emp.Username, RealName: emp.RealName,
+		Department: emp.Department, Position: emp.Position, Mobile: emp.Mobile,
+		Role: emp.Role, Status: emp.Status,
+		IDCardMasked: m.maskIDCard(emp), BankCardMasked: m.maskBankCard(emp),
+		OnboardingTimestamp: emp.OnboardingTimestamp,
+		ProbationEndTimestamp: emp.ProbationEndTimestamp,
+		ContractEndTimestamp: emp.ContractEndTimestamp, CreatedAt: emp.CreatedAt,
+	}, nil
+}
+
+// MyProfile 返回当前登录员工自身的脱敏花名册子集。
+func (m *EmployeeManager) MyProfile(userID uint) (*MyProfileData, error) {
+	emp, err := m.loadEmployee(userID)
+	if err != nil {
+		return nil, err
+	}
+	return &MyProfileData{
+		EmployeeID: emp.ID, RealName: emp.RealName, Department: emp.Department,
+		Position: emp.Position, Mobile: emp.Mobile, Role: emp.Role, Status: emp.Status,
+		IDCardMasked: m.maskIDCard(emp),
+		OnboardingTimestamp: emp.OnboardingTimestamp,
+		ProbationEndTimestamp: emp.ProbationEndTimestamp,
+		ContractEndTimestamp: emp.ContractEndTimestamp,
+	}, nil
 }
 
 type ContractWarningItem struct {

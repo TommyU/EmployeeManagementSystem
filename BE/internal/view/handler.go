@@ -42,21 +42,30 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, h *Handler, authMW gin.Ha
 	admin.POST("/employee/list", h.ListEmployees)
 	admin.POST("/employee/get-sensitive-info", h.GetSensitiveInfo)
 	admin.GET("/employee/contract-warning-list", h.ContractWarningList)
+	admin.POST("/employee/get", h.GetEmployee)
+
+	authed.GET("/employee/my-profile", h.MyProfile)
 
 	authed.POST("/leave/balance/get", h.GetLeaveBalance)
 	admin.POST("/leave/balance/adjust", h.AdjustLeaveBalance)
 	authed.POST("/leave/apply", h.ApplyLeave)
 	admin.POST("/leave/review", h.ReviewLeave)
+	authed.GET("/leave/my-records", h.MyLeaveRecords)
+	admin.GET("/leave/pending-list", h.LeavePendingList)
+	admin.POST("/leave/list", h.ListLeaveLedger)
 
 	admin.POST("/payroll/profile/upsert", h.UpsertPayrollProfile)
 	admin.POST("/payroll/profile/get", h.GetPayrollProfile)
 	admin.POST("/payroll/calculate-sheet", h.CalculateSheet)
 	authed.POST("/payroll/my-payslip", h.MyPayslip)
 	admin.POST("/payroll/sheet/list", h.ListPayrollSheets)
+	admin.POST("/payroll/sheet/detail", h.PayrollSheetDetail)
 
 	admin.POST("/asset/create", h.CreateAsset)
 	admin.POST("/asset/assign", h.AssignAsset)
 	admin.POST("/asset/return-confirm", h.ReturnConfirmAsset)
+	admin.POST("/asset/list", h.ListAssets)
+	authed.GET("/asset/my-list", h.MyAssets)
 }
 
 func (h *Handler) Login(c *gin.Context) {
@@ -132,6 +141,33 @@ func (h *Handler) ContractWarningList(c *gin.Context) {
 	response.OK(c, list)
 }
 
+func (h *Handler) GetEmployee(c *gin.Context) {
+	sess := middleware.GetSession(c)
+	var req struct {
+		EmployeeID uint `json:"employee_id"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	if req.EmployeeID == 0 {
+		req.EmployeeID = sess.UserID
+	}
+	data, err := h.emp.Get(req.EmployeeID)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, data)
+}
+
+func (h *Handler) MyProfile(c *gin.Context) {
+	sess := middleware.GetSession(c)
+	data, err := h.emp.MyProfile(sess.UserID)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, data)
+}
+
 func (h *Handler) GetLeaveBalance(c *gin.Context) {
 	sess := middleware.GetSession(c)
 	var req struct {
@@ -139,11 +175,8 @@ func (h *Handler) GetLeaveBalance(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 	targetID := req.EmployeeID
-	if sess.Role != "admin" {
+	if sess.Role != "admin" || targetID == 0 {
 		targetID = sess.UserID
-	} else if targetID == 0 {
-		response.BizFail(c, bizerr.InvalidParam("admin 需指定 employee_id"))
-		return
 	}
 	balances, err := h.leave.GetBalance(targetID)
 	if err != nil {
@@ -215,6 +248,40 @@ func (h *Handler) ReviewLeave(c *gin.Context) {
 	response.OK(c, nil)
 }
 
+func (h *Handler) MyLeaveRecords(c *gin.Context) {
+	sess := middleware.GetSession(c)
+	status := c.Query("status")
+	list, err := h.leave.MyRecords(sess.UserID, status)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, list)
+}
+
+func (h *Handler) LeavePendingList(c *gin.Context) {
+	list, err := h.leave.PendingList()
+	if err != nil {
+		response.InternalError(c)
+		return
+	}
+	response.OK(c, list)
+}
+
+func (h *Handler) ListLeaveLedger(c *gin.Context) {
+	var req manager.ListLeaveInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, 400, bizerr.CodeInvalidParam, "参数错误")
+		return
+	}
+	total, list, err := h.leave.List(req)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, gin.H{"total": total, "list": list})
+}
+
 func (h *Handler) UpsertPayrollProfile(c *gin.Context) {
 	var req struct {
 		EmployeeID              uint     `json:"employee_id"`
@@ -242,12 +309,13 @@ func (h *Handler) UpsertPayrollProfile(c *gin.Context) {
 }
 
 func (h *Handler) GetPayrollProfile(c *gin.Context) {
+	sess := middleware.GetSession(c)
 	var req struct {
 		EmployeeID uint `json:"employee_id"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Fail(c, 400, bizerr.CodeInvalidParam, "参数错误")
-		return
+	_ = c.ShouldBindJSON(&req)
+	if req.EmployeeID == 0 {
+		req.EmployeeID = sess.UserID
 	}
 	data, err := h.payroll.GetProfile(req.EmployeeID)
 	if err != nil {
@@ -317,6 +385,24 @@ func (h *Handler) ListPayrollSheets(c *gin.Context) {
 	response.OK(c, gin.H{"total": total, "list": list})
 }
 
+func (h *Handler) PayrollSheetDetail(c *gin.Context) {
+	sess := middleware.GetSession(c)
+	var req struct {
+		EmployeeID uint   `json:"employee_id"`
+		YearMonth  string `json:"year_month"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	if req.EmployeeID == 0 {
+		req.EmployeeID = sess.UserID
+	}
+	data, err := h.payroll.SheetDetail(req.EmployeeID, req.YearMonth)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, data)
+}
+
 func (h *Handler) CreateAsset(c *gin.Context) {
 	var req manager.CreateAssetInput
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -356,6 +442,30 @@ func (h *Handler) ReturnConfirmAsset(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"code": 0, "message": "设备已成功回收并转为闲置状态", "data": nil})
+}
+
+func (h *Handler) ListAssets(c *gin.Context) {
+	var req manager.ListAssetInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, 400, bizerr.CodeInvalidParam, "参数错误")
+		return
+	}
+	total, list, err := h.asset.List(req)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, gin.H{"total": total, "list": list})
+}
+
+func (h *Handler) MyAssets(c *gin.Context) {
+	sess := middleware.GetSession(c)
+	list, err := h.asset.MyList(sess.UserID)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, list)
 }
 
 func writeErr(c *gin.Context, err error) {

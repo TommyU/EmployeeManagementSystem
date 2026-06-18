@@ -26,17 +26,24 @@ class Client:
         headers = {"Content-Type": "application/json"}
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        try:
-            with self.opener.open(req, timeout=10) as resp:
-                raw = resp.read().decode("utf-8")
-                return resp.status, json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8")
+        # Windows loopback occasionally resets idle keep-alive connections;
+        # retry transient resets so flakiness doesn't mask real failures.
+        for attempt in range(3):
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
-                return e.code, json.loads(raw)
-            except json.JSONDecodeError:
-                return e.code, {"raw": raw}
+                with self.opener.open(req, timeout=10) as resp:
+                    raw = resp.read().decode("utf-8")
+                    return resp.status, json.loads(raw) if raw else {}
+            except urllib.error.HTTPError as e:
+                raw = e.read().decode("utf-8")
+                try:
+                    return e.code, json.loads(raw)
+                except json.JSONDecodeError:
+                    return e.code, {"raw": raw}
+            except (ConnectionResetError, urllib.error.URLError) as e:
+                if attempt == 2:
+                    raise
+                time.sleep(0.3)
 
     def post(self, path: str, body=None):
         return self.request("POST", path, body)
@@ -225,6 +232,8 @@ def run_tests():
     )
     assert_eq("calc sheet code", body["code"], 0)
     assert_true("processed", body["data"]["processed_count"] >= 1)
+    # CEO/admin has no payroll profile -> skipped, not aborting the batch
+    assert_true("failed (ceo skipped)", body["data"]["failed_count"] >= 1)
 
     # employee payslip
     _, body = ec.post(
@@ -264,6 +273,110 @@ def run_tests():
     # forbidden: employee cannot create employee
     _, body = ec.post("/api/v1/employee/create", emp_req)
     assert_eq("forbidden code", body["code"], 105)
+
+    # ---- new APIs (#18~#25) ----
+
+    # #18 admin single employee detail (masked)
+    _, body = c.post("/api/v1/employee/get", {"employee_id": emp_id})
+    assert_eq("employee get code", body["code"], 0)
+    assert_eq("employee get name", body["data"]["real_name"], "张三")
+    assert_true("employee get id masked", "****" in body["data"]["id_card_masked"])
+    assert_true("employee get bank masked", "****" in body["data"]["bank_card_masked"])
+
+    # #18 nonexistent employee -> 106
+    _, body = c.post("/api/v1/employee/get", {"employee_id": 999999})
+    assert_eq("employee get notfound code", body["code"], 106)
+
+    # #19 employee my-profile (no bank_card field)
+    _, body = ec.get("/api/v1/employee/my-profile")
+    assert_eq("my-profile code", body["code"], 0)
+    assert_eq("my-profile name", body["data"]["real_name"], "张三")
+    assert_true("my-profile no bank card", "bank_card_masked" not in body["data"])
+    assert_true("my-profile id masked", "****" in body["data"]["id_card_masked"])
+
+    # employee applying a NEW leave (pending, will not be reviewed)
+    _, body = ec.post(
+        "/api/v1/leave/apply",
+        {
+            "leave_type": "sick",
+            "start_timestamp": ts + 3600 * 24,
+            "end_timestamp": ts + 3600 * 28,
+            "duration_days": 0.5,
+            "reason": "感冒",
+        },
+    )
+    assert_eq("leave apply2 code", body["code"], 0)
+
+    # #20 employee my-records (filtered by pending)
+    _, body = ec.get("/api/v1/leave/my-records?status=pending")
+    assert_eq("my-records code", body["code"], 0)
+    assert_true("my-records has pending", any(r["status"] == "pending" for r in body["data"]))
+
+    # #20 my-records all
+    _, body = ec.get("/api/v1/leave/my-records")
+    assert_eq("my-records all code", body["code"], 0)
+    assert_true("my-records all >=1", len(body["data"]) >= 1)
+
+    # #21 admin pending-list
+    _, body = c.get("/api/v1/leave/pending-list")
+    assert_eq("pending-list code", body["code"], 0)
+    assert_true("pending-list has pending", any(r["status"] == "pending" for r in body["data"]))
+    pend = next(r for r in body["data"] if r["status"] == "pending")
+    assert_true("pending-list has name", pend["real_name"] != "")
+    pending_id = pend["leave_record_id"]
+
+    # #21 employee cannot access pending-list -> 105
+    _, body = ec.get("/api/v1/leave/pending-list")
+    assert_eq("pending-list forbidden code", body["code"], 105)
+
+    # #22 admin leave ledger (all, with filters)
+    _, body = c.post("/api/v1/leave/list", {"status": "approved", "page": 1, "page_size": 20})
+    assert_eq("leave list code", body["code"], 0)
+    assert_true("leave list total >=1", body["data"]["total"] >= 1)
+    assert_true("leave list approved", all(r["status"] == "approved" for r in body["data"]["list"]))
+
+    _, body = c.post("/api/v1/leave/list", {"employee_id": emp_id, "page": 1, "page_size": 20})
+    assert_eq("leave list by emp code", body["code"], 0)
+    assert_true("leave list by emp all mine", all(r["employee_id"] == emp_id for r in body["data"]["list"]))
+
+    # #23 admin payroll sheet detail
+    _, body = c.post("/api/v1/payroll/sheet/detail", {"employee_id": emp_id, "year_month": ym})
+    assert_eq("sheet detail code", body["code"], 0)
+    assert_true("sheet detail net", body["data"]["net_salary"] > 0)
+    assert_eq("sheet detail name", body["data"]["real_name"], "张三")
+    # annual leave is paid -> not deducted; only sick leave (none approved) deducts
+    assert_eq("sheet detail no annual deduct", body["data"]["leave_deduction"], 0.0)
+
+    # #23 nonexistent month -> 103
+    _, body = c.post("/api/v1/payroll/sheet/detail", {"employee_id": emp_id, "year_month": "2020-01"})
+    assert_eq("sheet detail notfound code", body["code"], 103)
+
+    # new asset assigned to employee (kept assigned for my-list)
+    asset_no2 = f"EMS-DIS-{ts % 10000:04d}"
+    _, body = c.post("/api/v1/asset/create", {"asset_no": asset_no2, "model": "Dell U2723QE"})
+    assert_eq("asset create2 code", body["code"], 0)
+    _, body = c.post(
+        "/api/v1/asset/assign",
+        {"asset_no": asset_no2, "employee_id": emp_id, "assigned_at_timestamp": ts},
+    )
+    assert_eq("asset assign2 code", body["code"], 0)
+
+    # #24 admin asset list (filter by employee)
+    _, body = c.post("/api/v1/asset/list", {"employee_id": emp_id, "page": 1, "page_size": 20})
+    assert_eq("asset list code", body["code"], 0)
+    assert_true("asset list has asset", any(a["asset_no"] == asset_no2 for a in body["data"]["list"]))
+    a2 = next(a for a in body["data"]["list"] if a["asset_no"] == asset_no2)
+    assert_eq("asset list name", a2["real_name"], "张三")
+
+    # #24 asset list filter by status
+    _, body = c.post("/api/v1/asset/list", {"status": "idle", "page": 1, "page_size": 20})
+    assert_eq("asset list idle code", body["code"], 0)
+    assert_true("asset list idle all idle", all(a["status"] == "idle" for a in body["data"]["list"]))
+
+    # #25 employee my-list
+    _, body = ec.get("/api/v1/asset/my-list")
+    assert_eq("asset my-list code", body["code"], 0)
+    assert_true("asset my-list has asset", any(a["asset_no"] == asset_no2 for a in body["data"]))
 
     print("ALL TESTS PASSED")
 

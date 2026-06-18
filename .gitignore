@@ -1,0 +1,55 @@
+# ===== Backend (Go) =====
+# Compiled binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+main
+BE/main
+
+# Test binary / coverage
+*.test
+*.out
+coverage.txt
+
+# Go workspace
+go.work
+go.work.sum
+
+# Vendor (uncomment if you don't commit vendor)
+# vendor/
+
+# Runtime data
+BE/data/*.db
+BE/data/*.db-journal
+BE/data/*.db-wal
+BE/data/*.db-shm
+*.rdb
+
+# ===== Frontend (Node / Vite) =====
+node_modules/
+FE/node_modules/
+dist/
+FE/dist/
+*.local
+
+# Build / cache
+.vite/
+.cache/
+.parcel-cache/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+logs/
+*.log
+
+# ===== Editor / OS =====
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

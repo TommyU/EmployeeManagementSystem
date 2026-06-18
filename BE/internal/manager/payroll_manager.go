@@ -86,6 +86,7 @@ type configSnapshot struct {
 	SpecialDeductionsMonthly float64 `json:"special_deductions_monthly"`
 	LeaveDeduction          float64 `json:"leave_deduction"`
 	Gross                   float64 `json:"gross"`
+	ProrationFactor         float64 `json:"proration_factor"`
 }
 
 func (m *PayrollManager) UpsertProfile(in ProfileUpsertInput) error {
@@ -198,17 +199,28 @@ func (m *PayrollManager) CalculateSheet(yearMonth string, cfg CalcConfig) (*Calc
 	if err := m.db.Where("status = ?", model.StatusActive).Find(&employees).Error; err != nil {
 		return nil, err
 	}
-	processed := 0
+	processed, failed := 0, 0
 	for _, emp := range employees {
+		// 入职日期晚于计薪月末：本月尚未入职，跳过。
+		employed, err := employedInMonth(emp.OnboardingTimestamp, yearMonth)
+		if err != nil {
+			return nil, err
+		}
+		if !employed {
+			failed++
+			continue
+		}
 		if err := m.calcOneEmployee(emp, yearMonth, ssRate, hfRate); err != nil {
+			// 未配置薪酬档案的员工跳过，计入失败数，不中断整批算薪。
 			if be, ok := err.(*bizerr.BizError); ok && be.Code == bizerr.CodeNoPayroll {
-				return nil, be
+				failed++
+				continue
 			}
 			return nil, err
 		}
 		processed++
 	}
-	return &CalcSheetResult{YearMonth: yearMonth, ProcessedCount: processed, FailedCount: 0}, nil
+	return &CalcSheetResult{YearMonth: yearMonth, ProcessedCount: processed, FailedCount: failed}, nil
 }
 
 func (m *PayrollManager) calcOneEmployee(emp model.Employee, yearMonth string, ssRate, hfRate float64) error {
@@ -218,7 +230,7 @@ func (m *PayrollManager) calcOneEmployee(emp model.Employee, yearMonth string, s
 			var e model.Employee
 			_ = m.db.First(&e, emp.ID)
 			return bizerr.New(bizerr.CodeNoPayroll,
-				fmt.Sprintf("算薪终止：员工[%s]未配置基本薪酬档案，请先前往花名册完善。", e.RealName))
+				fmt.Sprintf("员工[%s]未配置基本薪酬档案，请先前往花名册完善。", e.RealName))
 		}
 		return err
 	}
@@ -226,12 +238,16 @@ func (m *PayrollManager) calcOneEmployee(emp model.Employee, yearMonth string, s
 	if err != nil {
 		return err
 	}
-	leaveDays, err := m.leave.ApprovedLeaveDaysInMonth(emp.ID, yearMonth)
+	// 仅病假扣薪；年假、调休为带薪假，不扣减。
+	leaveDays, err := m.leave.ApprovedDeductibleLeaveDaysInMonth(emp.ID, yearMonth)
 	if err != nil {
 		return err
 	}
+	// 入职当月按在职工作日 / 21.75 折算基本工资；整月在职则不折算。
+	proration := hireProrationFactor(emp.OnboardingTimestamp, yearMonth)
+	proratedBase := data.BaseSalary * proration
 	leaveDed := leaveDays * (data.BaseSalary / payrollDays)
-	gross := data.BaseSalary + data.Bonus - leaveDed
+	gross := proratedBase + data.Bonus - leaveDed
 	ssDed := data.SocialSecurityBase * ssRate
 	hfDed := data.HousingFundBase * hfRate
 	special := float64(data.DeductionChildEdu + data.DeductionElderlySupport)
@@ -261,11 +277,12 @@ func (m *PayrollManager) calcOneEmployee(emp model.Employee, yearMonth string, s
 		SocialSecurityBase: data.SocialSecurityBase, HousingFundBase: data.HousingFundBase,
 		CumulativeTaxableIncome: cumTaxable, CumulativeTaxPaid: priorTaxPaid + monthTax,
 		SpecialDeductionsMonthly: special, LeaveDeduction: leaveDed, Gross: gross,
+		ProrationFactor: proration,
 	}
 	snapJSON, _ := json.Marshal(snap)
 	now := time.Now().Unix()
 
-	sheet, err := m.buildSheet(emp.ID, yearMonth, data.BaseSalary, data.Bonus, leaveDed, dedSSHF, monthTax, net, string(snapJSON), now)
+	sheet, err := m.buildSheet(emp.ID, yearMonth, proratedBase, data.Bonus, leaveDed, dedSSHF, monthTax, net, string(snapJSON), now)
 	if err != nil {
 		return err
 	}
@@ -308,6 +325,56 @@ func parseMonthNum(yearMonth string) (int, error) {
 		return 0, bizerr.InvalidParam("year_month 格式应为 YYYY-MM")
 	}
 	return int(t.Month()), nil
+}
+
+// employedInMonth 判断员工在指定计薪月是否已入职（入职时间早于月末）。
+func employedInMonth(onboardingTs int64, yearMonth string) (bool, error) {
+	_, monthEnd, err := monthRange(yearMonth)
+	if err != nil {
+		return false, err
+	}
+	return onboardingTs < monthEnd, nil
+}
+
+// hireProrationFactor 根据入职日期计算当月基本工资折算系数：
+//   - 整月在职（入职不晚于月初）：1.0
+//   - 月中入职：当月在职工作日数 / 21.75（封顶 1.0，避免因月份工作日偏多而超付）
+func hireProrationFactor(onboardingTs int64, yearMonth string) float64 {
+	monthStart, monthEnd, err := monthRange(yearMonth)
+	if err != nil {
+		return 1.0
+	}
+	if onboardingTs <= monthStart {
+		return 1.0
+	}
+	if onboardingTs >= monthEnd {
+		return 0.0
+	}
+	wd := weekdaysInRange(onboardingTs, monthEnd)
+	factor := float64(wd) / payrollDays
+	if factor > 1.0 {
+		factor = 1.0
+	}
+	return factor
+}
+
+// weekdaysInRange 统计 [startUnix, endUnix)（按 UTC 自然日对齐）内的周一至周五天数。
+func weekdaysInRange(startUnix, endUnix int64) int {
+	start := time.Unix(startUnix, 0).UTC()
+	end := time.Unix(endUnix, 0).UTC()
+	start = time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+	end = time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)
+	if !end.After(start) {
+		return 0
+	}
+	count := 0
+	for d := start; d.Before(end); d = d.AddDate(0, 0, 1) {
+		wd := d.Weekday()
+		if wd != time.Saturday && wd != time.Sunday {
+			count++
+		}
+	}
+	return count
 }
 
 func calcCumulativeTax(cumTaxable float64) float64 {
@@ -417,6 +484,63 @@ func (m *PayrollManager) sheetToPayslip(sheet *model.PayrollSheet, yearMonth str
 	return &PayslipData{
 		YearMonth: yearMonth, BaseSalary: base, Bonus: bonus,
 		DeductionsSSHF: ded, Tax: tax, NetSalary: net,
+	}, nil
+}
+
+// SheetDetailData 是 admin 视角的单员工单月工资单完整明细，无需二次验密。
+type SheetDetailData struct {
+	EmployeeID    uint    `json:"employee_id"`
+	RealName      string  `json:"real_name"`
+	YearMonth     string  `json:"year_month"`
+	BaseSalary    float64 `json:"base_salary"`
+	Bonus         float64 `json:"bonus"`
+	LeaveDeduction float64 `json:"leave_deduction"`
+	DeductionsSSHF float64 `json:"deductions_ss_hf"`
+	Tax           float64 `json:"tax"`
+	NetSalary     float64 `json:"net_salary"`
+	CreatedAt     int64   `json:"created_at"`
+}
+
+// SheetDetail 返回指定员工指定月份的工资单完整明细，无记录返回 code:103。
+func (m *PayrollManager) SheetDetail(employeeID uint, yearMonth string) (*SheetDetailData, error) {
+	var sheet model.PayrollSheet
+	err := m.db.Where("employee_id = ? AND year_month = ?", employeeID, yearMonth).First(&sheet).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, bizerr.New(bizerr.CodeNoPayslip, "指定月份工资单不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var emp model.Employee
+	_ = m.db.First(&emp, employeeID)
+	base, err := m.crypto.DecryptFloat(sheet.BaseSalaryEncrypted)
+	if err != nil {
+		return nil, err
+	}
+	bonus := 0.0
+	if sheet.BonusEncrypted != "" {
+		bonus, _ = m.crypto.DecryptFloat(sheet.BonusEncrypted)
+	}
+	leaveDed := 0.0
+	if sheet.LeaveDeductionEncrypted != "" {
+		leaveDed, _ = m.crypto.DecryptFloat(sheet.LeaveDeductionEncrypted)
+	}
+	ded, err := m.crypto.DecryptFloat(sheet.DeductionsSSHFEncrypted)
+	if err != nil {
+		return nil, err
+	}
+	tax, err := m.crypto.DecryptFloat(sheet.TaxEncrypted)
+	if err != nil {
+		return nil, err
+	}
+	net, err := m.crypto.DecryptFloat(sheet.NetSalaryEncrypted)
+	if err != nil {
+		return nil, err
+	}
+	return &SheetDetailData{
+		EmployeeID: sheet.EmployeeID, RealName: emp.RealName, YearMonth: sheet.YearMonth,
+		BaseSalary: base, Bonus: bonus, LeaveDeduction: leaveDed,
+		DeductionsSSHF: ded, Tax: tax, NetSalary: net, CreatedAt: sheet.CreatedAt,
 	}, nil
 }
 

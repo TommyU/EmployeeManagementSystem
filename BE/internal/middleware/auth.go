@@ -62,6 +62,6 @@ func SetSessionCookie(c *gin.Context, cfg *config.Config, token string) {
 	}
 	maxAge := cfg.Session.TTLSeconds
 	secure := !cfg.IsDebug()
-	c.SetSameSite(4) // SameSiteLaxMode
+	c.SetSameSite(2) //  :DefaultMode=1、LaxMode=2、StrictMode=3、NoneMode=4 debug: Secure=false，必须用 Lax（None 要求 Secure，HTTP 下会被浏览器丢弃）
 	c.SetCookie(cookieName, token, maxAge, "/", "", secure, true)
 }
