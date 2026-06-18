@@ -19,6 +19,14 @@ func (c *AuthController) Login(ctx context.Context, username, password string) (
 	return c.auth.Login(ctx, username, password)
 }
 
+func (c *AuthController) ChangePassword(userID uint, oldPassword, newPassword string) error {
+	return c.auth.ChangePassword(userID, oldPassword, newPassword)
+}
+
+func (c *AuthController) ResetPassword(employeeID uint, newPassword string) error {
+	return c.auth.ResetPassword(employeeID, newPassword)
+}
+
 type EmployeeController struct {
 	emp  *manager.EmployeeManager
 	auth *manager.AuthManager

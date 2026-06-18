@@ -38,6 +38,9 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, h *Handler, authMW gin.Ha
 	authed := v1.Group("", authMW)
 	admin := authed.Group("", adminMW)
 
+	authed.POST("/auth/change-password", h.ChangePassword)
+	admin.POST("/auth/reset-password", h.ResetPassword)
+
 	admin.POST("/employee/create", h.CreateEmployee)
 	admin.POST("/employee/list", h.ListEmployees)
 	admin.POST("/employee/get-sensitive-info", h.GetSensitiveInfo)
@@ -84,6 +87,43 @@ func (h *Handler) Login(c *gin.Context) {
 	}
 	middleware.SetSessionCookie(c, h.cfg, result.Token)
 	response.OK(c, gin.H{"role": result.Role, "real_name": result.RealName})
+}
+
+func (h *Handler) ChangePassword(c *gin.Context) {
+	sess := middleware.GetSession(c)
+	var req struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, 400, bizerr.CodeInvalidParam, "参数错误")
+		return
+	}
+	if err := h.auth.ChangePassword(sess.UserID, req.OldPassword, req.NewPassword); err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, nil)
+}
+
+func (h *Handler) ResetPassword(c *gin.Context) {
+	var req struct {
+		EmployeeID uint   `json:"employee_id"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, 400, bizerr.CodeInvalidParam, "参数错误")
+		return
+	}
+	if req.EmployeeID == 0 {
+		response.Fail(c, 400, bizerr.CodeInvalidParam, "参数错误")
+		return
+	}
+	if err := h.auth.ResetPassword(req.EmployeeID, req.NewPassword); err != nil {
+		writeErr(c, err)
+		return
+	}
+	response.OK(c, nil)
 }
 
 func (h *Handler) CreateEmployee(c *gin.Context) {

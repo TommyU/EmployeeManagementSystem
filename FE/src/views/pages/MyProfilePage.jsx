@@ -1,25 +1,42 @@
 import { useEffect, useState } from 'react'
-import { Card, Descriptions, Table, Skeleton, Typography, Empty, Tag } from 'antd'
+import { Card, Descriptions, Table, Skeleton, Typography, Empty, Tag, Button, Modal, Form, Input } from 'antd'
+import { KeyOutlined } from '@ant-design/icons'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { useEmployeeController } from '../../controllers/useEmployeeController.js'
 import { useAssetController } from '../../controllers/useAssetController.js'
 import { useLeaveController } from '../../controllers/useLeaveController.js'
+import { useAuthController } from '../../controllers/useAuthController.js'
 import { StatusBadge } from '../components/StatusBadge.jsx'
 import { formatDate, formatDateTime } from '../../lib/time.js'
 
 const { Title } = Typography
+
+const PASSWORD_RULES = [
+  { required: true, message: '请输入密码' },
+  { min: 6, message: '密码长度至少 6 位' },
+  {
+    validator: (_, v) =>
+      !v || (/[a-zA-Z]/.test(v) && /\d/.test(v))
+        ? Promise.resolve()
+        : Promise.reject(new Error('密码需同时包含字母与数字')),
+  },
+]
 
 export default function MyProfilePage() {
   const { isAdmin } = useAuth()
   const { myProfile } = useEmployeeController()
   const { myList } = useAssetController()
   const { myRecords, balanceGet } = useLeaveController()
+  const { changePassword } = useAuthController()
 
   const [profile, setProfile] = useState(null)
   const [assets, setAssets] = useState([])
   const [balances, setBalances] = useState([])
   const [records, setRecords] = useState([])
   const [loading, setLoading] = useState(true)
+  const [pwOpen, setPwOpen] = useState(false)
+  const [pwSubmitting, setPwSubmitting] = useState(false)
+  const [pwForm] = Form.useForm()
 
   useEffect(() => {
     let alive = true
@@ -46,12 +63,31 @@ export default function MyProfilePage() {
 
   const LABEL = { annual: '年假', sick: '病假', compensatory: '调休' }
 
+  const handleChangePassword = async () => {
+    const v = await pwForm.validateFields()
+    if (v.new_password !== v.confirm_password) {
+      pwForm.setFields([{ name: 'confirm_password', errors: ['两次输入的新密码不一致'] }])
+      return
+    }
+    setPwSubmitting(true)
+    const ok = await changePassword({ old_password: v.old_password, new_password: v.new_password })
+    setPwSubmitting(false)
+    if (ok) {
+      setPwOpen(false)
+      pwForm.resetFields()
+    }
+  }
+
   return (
     <div className="ems-page">
       <Title level={4}>我的详情</Title>
 
       {/* 个人信息 —— 依赖 NEW_API §1.2 /employee/my-profile，后端未实现时为占位 */}
-      <Card title="个人信息" style={{ marginBottom: 16 }}>
+      <Card
+        title="个人信息"
+        extra={<Button icon={<KeyOutlined />} onClick={() => setPwOpen(true)}>修改密码</Button>}
+        style={{ marginBottom: 16 }}
+      >
         {profile ? (
           <Descriptions column={2}>
             <Descriptions.Item label="姓名">{profile.real_name}</Descriptions.Item>
@@ -118,6 +154,28 @@ export default function MyProfilePage() {
           ]}
         />
       </Card>
+
+      <Modal
+        title="修改密码"
+        open={pwOpen}
+        onOk={handleChangePassword}
+        confirmLoading={pwSubmitting}
+        onCancel={() => { setPwOpen(false); pwForm.resetFields() }}
+        okText="修改"
+        destroyOnClose
+      >
+        <Form form={pwForm} layout="vertical">
+          <Form.Item name="old_password" label="原密码" rules={[{ required: true, message: '请输入原密码' }]}>
+            <Input.Password placeholder="请输入原密码" />
+          </Form.Item>
+          <Form.Item name="new_password" label="新密码" rules={PASSWORD_RULES} extra="至少 6 位，需同时包含字母与数字">
+            <Input.Password placeholder="请输入新密码" />
+          </Form.Item>
+          <Form.Item name="confirm_password" label="确认新密码" rules={[{ required: true, message: '请再次输入新密码' }]}>
+            <Input.Password placeholder="请再次输入新密码" />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   )
 }

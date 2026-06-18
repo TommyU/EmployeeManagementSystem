@@ -26,5 +26,31 @@ export function useAuthController() {
     message.success('已退出登录')
   }
 
-  return { doLogin, doLogout }
+  // 修改自己的密码。成功返回 true。
+  const changePassword = async ({ old_password, new_password }) => {
+    try {
+      await authApi.changePassword({ old_password, new_password })
+      message.success('密码修改成功')
+      return true
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : '密码修改失败'
+      message.error(msg)
+      return false
+    }
+  }
+
+  // 管理员重置员工密码。成功返回 true。
+  const resetPassword = async ({ employee_id, new_password }) => {
+    try {
+      await authApi.resetPassword({ employee_id, new_password })
+      message.success('密码已重置')
+      return true
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : '密码重置失败'
+      message.error(msg)
+      return false
+    }
+  }
+
+  return { doLogin, doLogout, changePassword, resetPassword }
 }

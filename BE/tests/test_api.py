@@ -185,7 +185,7 @@ def run_tests():
     _, body = ec.post("/api/v1/auth/login", {"username": emp_req["username"], "password": emp_req["password"]})
     assert_eq("emp login code", body["code"], 0)
 
-    # employee apply leave
+    # employee apply leave (this one will be approved below)
     _, body = ec.post(
         "/api/v1/leave/apply",
         {
@@ -197,6 +197,45 @@ def run_tests():
         },
     )
     assert_eq("leave apply code", body["code"], 0)
+
+    # ---- change & reset password ----
+    # employee changes own password
+    _, body = ec.post("/api/v1/auth/change-password", {
+        "old_password": emp_req["password"],
+        "new_password": "NewPass123",
+    })
+    assert_eq("change password code", body["code"], 0)
+    # old password no longer works
+    old_ec = Client(BASE)
+    _, body = old_ec.post("/api/v1/auth/login", {"username": emp_req["username"], "password": emp_req["password"]})
+    assert_eq("old password fails", body["code"], 106)
+    # new password works
+    new_ec = Client(BASE)
+    _, body = new_ec.post("/api/v1/auth/login", {"username": emp_req["username"], "password": "NewPass123"})
+    assert_eq("new password works", body["code"], 0)
+    # weak new password rejected
+    _, body = new_ec.post("/api/v1/auth/change-password", {
+        "old_password": "NewPass123",
+        "new_password": "123",
+    })
+    assert_eq("weak password rejected", body["code"], 106)
+    # wrong old password rejected
+    _, body = new_ec.post("/api/v1/auth/change-password", {
+        "old_password": "WrongOld99",
+        "new_password": "Another123",
+    })
+    assert_eq("wrong old password rejected", body["code"], 106)
+
+    # admin resets the employee's password
+    _, body = c.post("/api/v1/auth/reset-password", {
+        "employee_id": emp_id,
+        "new_password": "Reset1234",
+    })
+    assert_eq("reset password code", body["code"], 0)
+    # employee can now log in with the reset password
+    ec2 = Client(BASE)
+    _, body = ec2.post("/api/v1/auth/login", {"username": emp_req["username"], "password": "Reset1234"})
+    assert_eq("login after reset", body["code"], 0)
 
     # get leave record id via admin db not available - query by approving pending
     # use admin to review - we need leave_record_id; fetch from insufficient balance test path
@@ -235,10 +274,10 @@ def run_tests():
     # CEO/admin has no payroll profile -> skipped, not aborting the batch
     assert_true("failed (ceo skipped)", body["data"]["failed_count"] >= 1)
 
-    # employee payslip
+    # employee payslip (secure_password = current password after reset)
     _, body = ec.post(
         "/api/v1/payroll/my-payslip",
-        {"year_month": ym, "secure_password": emp_req["password"]},
+        {"year_month": ym, "secure_password": "Reset1234"},
     )
     assert_eq("payslip code", body["code"], 0)
     assert_true("net salary positive", body["data"]["net_salary"] > 0)

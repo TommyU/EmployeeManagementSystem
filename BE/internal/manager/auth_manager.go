@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"fmt"
 
 	"employmanagement/ems/internal/model"
 	"employmanagement/ems/internal/pkg/crypto"
@@ -51,6 +52,68 @@ func (m *AuthManager) VerifyPassword(userID uint, password string) error {
 		return bizerr.New(bizerr.CodeSecurePass, "二次验密失败")
 	}
 	return nil
+}
+
+const minPasswordLen = 6
+
+// validatePasswordStrength 做极简强度校验：非空、长度达标、含字母与数字。
+func validatePasswordStrength(password string) error {
+	if len(password) < minPasswordLen {
+		return bizerr.InvalidParam(fmt.Sprintf("密码长度至少 %d 位", minPasswordLen))
+	}
+	var hasLetter, hasDigit bool
+	for _, r := range password {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			hasLetter = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		}
+	}
+	if !hasLetter || !hasDigit {
+		return bizerr.InvalidParam("密码需同时包含字母与数字")
+	}
+	return nil
+}
+
+// ChangePassword 修改当前登录用户自己的密码：校验旧密码 → 写入新密码哈希。
+func (m *AuthManager) ChangePassword(userID uint, oldPassword, newPassword string) error {
+	if err := validatePasswordStrength(newPassword); err != nil {
+		return err
+	}
+	var emp model.Employee
+	if err := m.db.First(&emp, userID).Error; err != nil {
+		return bizerr.InvalidParam("用户不存在")
+	}
+	if !crypto.CheckPassword(emp.PasswordHash, oldPassword) {
+		return bizerr.InvalidParam("原密码错误")
+	}
+	if crypto.CheckPassword(emp.PasswordHash, newPassword) {
+		return bizerr.InvalidParam("新密码不能与原密码相同")
+	}
+	hash, err := crypto.HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	emp.PasswordHash = hash
+	return m.db.Save(&emp).Error
+}
+
+// ResetPassword 管理员重置目标员工密码（员工忘记时使用）：无需旧密码。
+func (m *AuthManager) ResetPassword(employeeID uint, newPassword string) error {
+	if err := validatePasswordStrength(newPassword); err != nil {
+		return err
+	}
+	var emp model.Employee
+	if err := m.db.First(&emp, employeeID).Error; err != nil {
+		return bizerr.InvalidParam("员工不存在")
+	}
+	hash, err := crypto.HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	emp.PasswordHash = hash
+	return m.db.Save(&emp).Error
 }
 
 func (m *AuthManager) GetEmployee(userID uint) (*model.Employee, error) {

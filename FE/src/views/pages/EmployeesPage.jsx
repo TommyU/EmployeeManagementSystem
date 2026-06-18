@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Table, Button, Modal, Form, Input, Select, DatePicker, Card, Tabs, Tag, Space, Typography } from 'antd'
-import { PlusOutlined, EyeOutlined } from '@ant-design/icons'
+import { PlusOutlined, EyeOutlined, KeyOutlined } from '@ant-design/icons'
 import { useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { useEmployeeController } from '../../controllers/useEmployeeController.js'
+import { useAuthController } from '../../controllers/useAuthController.js'
 import { StatusBadge } from '../components/StatusBadge.jsx'
 import SecureConfirm from '../components/SecureConfirm.jsx'
 import { formatDate, dateToTs } from '../../lib/time.js'
@@ -16,8 +17,20 @@ const STATUS_OPTS = [
   { value: 'terminated', label: '离职' },
 ]
 
+const PASSWORD_RULES = [
+  { required: true, message: '请输入新密码' },
+  { min: 6, message: '密码长度至少 6 位' },
+  {
+    validator: (_, v) =>
+      !v || (/[a-zA-Z]/.test(v) && /\d/.test(v))
+        ? Promise.resolve()
+        : Promise.reject(new Error('密码需同时包含字母与数字')),
+  },
+]
+
 export default function EmployeesPage() {
   const { loading, list, total, fetchList, create, getSensitiveInfo, contractWarningList } = useEmployeeController()
+  const { resetPassword } = useAuthController()
   const [searchParams, setSearchParams] = useSearchParams()
   const [status, setStatus] = useState('active')
   const [page, setPage] = useState(1)
@@ -25,7 +38,10 @@ export default function EmployeesPage() {
   const [sensitive, setSensitive] = useState(null) // { open, employee_id, name }
   const [sensitiveData, setSensitiveData] = useState(null)
   const [warnings, setWarnings] = useState([])
+  const [reset, setReset] = useState(null) // { open, employee_id, name }
+  const [resetSubmitting, setResetSubmitting] = useState(false)
   const [form] = Form.useForm()
+  const [resetForm] = Form.useForm()
   const [advanced, setAdvanced] = useState(false)
 
   const activeTab = searchParams.get('tab') || 'list'
@@ -50,9 +66,14 @@ export default function EmployeesPage() {
     { title: '身份证(脱敏)', dataIndex: 'id_card_masked' },
     {
       title: '操作', render: (_, row) => (
-        <Button size="small" icon={<EyeOutlined />} onClick={() => setSensitive({ open: true, employee_id: row.employee_id, name: row.real_name })}>
-          高敏信息
-        </Button>
+        <Space>
+          <Button size="small" icon={<EyeOutlined />} onClick={() => setSensitive({ open: true, employee_id: row.employee_id, name: row.real_name })}>
+            高敏信息
+          </Button>
+          <Button size="small" icon={<KeyOutlined />} onClick={() => setReset({ open: true, employee_id: row.employee_id, name: row.real_name })}>
+            重置密码
+          </Button>
+        </Space>
       ),
     },
   ]
@@ -84,6 +105,21 @@ export default function EmployeesPage() {
   const handleSensitiveConfirm = async (secure_password) => {
     const data = await getSensitiveInfo(sensitive.employee_id, secure_password)
     if (data) setSensitiveData(data)
+  }
+
+  const handleResetPassword = async () => {
+    const v = await resetForm.validateFields()
+    if (v.new_password !== v.confirm_password) {
+      resetForm.setFields([{ name: 'confirm_password', errors: ['两次输入的新密码不一致'] }])
+      return
+    }
+    setResetSubmitting(true)
+    const ok = await resetPassword({ employee_id: reset.employee_id, new_password: v.new_password })
+    setResetSubmitting(false)
+    if (ok) {
+      setReset(null)
+      resetForm.resetFields()
+    }
   }
 
   const tabItems = [
@@ -191,6 +227,26 @@ export default function EmployeesPage() {
             <p>银行卡号：<b>{sensitiveData.bank_card_clear}</b></p>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        title={`重置 ${reset?.name ?? ''} 的密码`}
+        open={!!reset?.open}
+        onOk={handleResetPassword}
+        confirmLoading={resetSubmitting}
+        onCancel={() => { setReset(null); resetForm.resetFields() }}
+        okText="重置"
+        destroyOnClose
+      >
+        <p className="ems-muted">员工忘记密码时，管理员可直接设置新密码，无需原密码。</p>
+        <Form form={resetForm} layout="vertical">
+          <Form.Item name="new_password" label="新密码" rules={PASSWORD_RULES} extra="至少 6 位，需同时包含字母与数字">
+            <Input.Password placeholder="请输入新密码" />
+          </Form.Item>
+          <Form.Item name="confirm_password" label="确认新密码" rules={[{ required: true, message: '请再次输入新密码' }]}>
+            <Input.Password placeholder="请再次输入新密码" />
+          </Form.Item>
+        </Form>
       </Modal>
     </div>
   )
